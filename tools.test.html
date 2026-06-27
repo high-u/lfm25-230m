@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tools.js テスト</title>
+<style>
+  body { font-family: monospace; font-size: 14px; max-width: 900px; margin: 0 auto; padding: 1rem; }
+  h2 { border-bottom: 1px solid #ccc; padding-bottom: .25rem; margin-top: 1.5rem; }
+  .case { border: 1px solid #ddd; border-radius: 4px; padding: .5rem .75rem; margin: .5rem 0; }
+  .case .label { font-weight: bold; }
+  .pass { border-left: 6px solid #16a34a; }
+  .fail { border-left: 6px solid #dc2626; }
+  .eye  { border-left: 6px solid #2563eb; }
+  .tag { font-size: .8rem; padding: 0 .4rem; border-radius: 4px; color: #fff; }
+  .tag.pass { background: #16a34a; }
+  .tag.fail { background: #dc2626; }
+  .tag.eye  { background: #2563eb; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #f6f8fa; padding: .4rem; border-radius: 6px; margin: .3rem 0 0; }
+  #summary { font-size: 1rem; font-weight: bold; margin: .5rem 0; }
+  #fetchbar { display: flex; gap: .5rem; margin: .5rem 0; }
+  #furl { flex: 1; padding: .5rem; font-size: 1rem; border: 1px solid #ccc; border-radius: 8px; }
+  #fbtn { padding: .5rem 1rem; border: 1px solid #ccc; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>tools.js テスト</h1>
+
+<h2>fetchUrl 手動テスト</h2>
+<div id="fetchbar">
+  <input id="furl" value="https://example.com/" placeholder="取得する URL…">
+  <button id="fbtn">fetch</button>
+</div>
+<div id="fout"></div>
+
+<div id="summary">実行中…</div>
+<div id="out"></div>
+
+<script type="module">
+import {
+  TOOLS, getCurrentDatetime, calculate, getWeather, fetchUrl, runTool, parseToolCalls,
+} from "./tools.js";
+
+const out = document.getElementById("out");
+let pass = 0, fail = 0;
+
+function section(title) {
+  const h = document.createElement("h2");
+  h.textContent = title;
+  out.appendChild(h);
+}
+
+function block(cls, tag, label, body) {
+  const div = document.createElement("div");
+  div.className = "case " + cls;
+  const head = document.createElement("div");
+  head.className = "label";
+  head.innerHTML = `<span class="tag ${cls}">${tag}</span> ${label}`;
+  div.appendChild(head);
+  if (body !== undefined) {
+    const pre = document.createElement("pre");
+    pre.textContent = body;
+    div.appendChild(pre);
+  }
+  out.appendChild(div);
+}
+
+const j = (v) => JSON.stringify(v, null, 2);
+
+// ===== fetchUrl 手動テスト（任意 URL を入力して結果を見る）=====
+const furl = document.getElementById("furl");
+const fbtn = document.getElementById("fbtn");
+const fout = document.getElementById("fout");
+async function runFetch() {
+  const url = furl.value.trim();
+  if (!url) return;
+  fbtn.disabled = true;
+  fout.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "case eye";
+  const t0 = performance.now();
+  let body;
+  try {
+    const r = await fetchUrl(url);
+    body = typeof r === "string" ? r : j(r);
+  } catch (e) {
+    body = `（例外）${String(e.message || e)}`;
+  }
+  const ms = (performance.now() - t0).toFixed(0);
+  div.innerHTML = `<div class="label"><span class="tag eye">EYE</span> fetchUrl(${j(url)}) — ${ms}ms</div>`;
+  const pre = document.createElement("pre");
+  pre.textContent = body;
+  div.appendChild(pre);
+  fout.appendChild(div);
+  fbtn.disabled = false;
+}
+fbtn.addEventListener("click", runFetch);
+furl.addEventListener("keydown", (e) => { if (e.key === "Enter") runFetch(); });
+
+// 自動判定：期待値と一致するか（JSON で深い比較）
+function eq(label, actual, expected) {
+  const ok = j(actual) === j(expected);
+  ok ? pass++ : fail++;
+  block(ok ? "pass" : "fail", ok ? "PASS" : "FAIL", label,
+    ok ? `= ${j(actual)}` : `期待: ${j(expected)}\n実際: ${j(actual)}`);
+}
+
+// 自動判定：例外を投げるか
+function throws(label, fn) {
+  let threw = false, msg = "";
+  try { fn(); } catch (e) { threw = true; msg = String(e.message || e); }
+  threw ? pass++ : fail++;
+  block(threw ? "pass" : "fail", threw ? "PASS" : "FAIL", label,
+    threw ? `投げた: ${msg}` : "例外が投げられなかった");
+}
+
+// 目視：結果をそのまま表示（時刻・ネットワーク依存で固定値にできないもの）
+async function eye(label, valueOrPromise) {
+  let v;
+  try { v = await valueOrPromise; } catch (e) { v = `（例外）${String(e.message || e)}`; }
+  block("eye", "EYE", label, typeof v === "string" ? v : j(v));
+}
+
+// ===== calculate（自動判定）=====
+section("calculate（自動判定）");
+eq("(1+2)*3/4 → 2.25", calculate("(1+2)*3/4"), 2.25);
+eq("12*(3+4) → 84", calculate("12*(3+4)"), 84);
+eq("-3 + 4 → 1", calculate("-3 + 4"), 1);
+eq("2 + 3 * 4 → 14（演算子の優先順位）", calculate("2 + 3 * 4"), 14);
+throws("1/0 は例外", () => calculate("1/0"));
+throws("(1+2 は括弧未閉じで例外", () => calculate("(1+2"));
+throws("abc は数値でなく例外", () => calculate("abc"));
+
+// ===== parseToolCalls（自動判定）=====
+section("parseToolCalls（自動判定）");
+eq("文字列引数",
+  parseToolCalls("get_weather(code='130000')"),
+  [{ name: "get_weather", args: { code: "130000" } }]);
+eq("引数なし",
+  parseToolCalls("get_current_datetime()"),
+  [{ name: "get_current_datetime", args: {} }]);
+eq("括弧を含む文字列引数",
+  parseToolCalls("calculate(expression='(1+2)*3')"),
+  [{ name: "calculate", args: { expression: "(1+2)*3" } }]);
+eq("複数呼び出し",
+  parseToolCalls("get_current_datetime(), get_weather(code='270000')"),
+  [
+    { name: "get_current_datetime", args: {} },
+    { name: "get_weather", args: { code: "270000" } },
+  ]);
+eq("数値・真偽値・None の型変換",
+  parseToolCalls("f(a=12, b=3.5, c=True, d=False, e=None)"),
+  [{ name: "f", args: { a: 12, b: 3.5, c: true, d: false, e: null } }]);
+
+// ===== TOOLS スキーマ（自動判定）=====
+section("TOOLS スキーマ（自動判定）");
+eq("ツール名の一覧",
+  TOOLS.map((t) => t.function.name),
+  ["get_current_datetime", "calculate", "get_weather", "fetch"]);
+
+// ===== 目視（時刻・ネットワーク依存）=====
+section("目視（時刻・ネットワーク・DOM 依存）");
+await eye("getCurrentDatetime()", getCurrentDatetime());
+await eye("getWeather('130000') 東京本社（気象庁 API）", getWeather("130000"));
+await eye("getWeather('') code 未指定エラー", getWeather(""));
+await eye("fetchUrl('https://example.com/') HTML（script/style/svg 除去・属性ゼロ）",
+  fetchUrl("https://example.com/"));
+await eye("runTool('calculate', {expression:'2*21'}) ディスパッチ経由",
+  runTool("calculate", { expression: "2*21" }));
+await eye("runTool('unknown', {}) 未知ツール",
+  runTool("unknown", {}));
+
+// ===== サマリ =====
+const summary = document.getElementById("summary");
+summary.textContent = `自動判定: ${pass + fail} 件中 ${pass} PASS / ${fail} FAIL（目視ブロックは別途確認）`;
+summary.style.color = fail === 0 ? "#16a34a" : "#dc2626";
+</script>
+</body>
+</html>
