@@ -63,7 +63,7 @@ function addMsg(role, text) {
 // dtype は q4: CPU(WASM) では GatherBlockQuantized 未実装で動かないが、
 // WebGPU では実装があるため利用できる（model_q4.onnx を読み込む）。
 const generator = await pipeline("text-generation", "LiquidAI/LFM2.5-230M-ONNX", {
-  dtype: "fp16",
+  dtype: "q4",
   device: "webgpu",
 });
 
