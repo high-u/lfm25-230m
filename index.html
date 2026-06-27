@@ -43,7 +43,7 @@ const status = document.getElementById("status");
 // （画面表示の履歴と、1ターン内のツール連続使用はそのまま維持する。）
 const SYSTEM_MESSAGE = { role: "system", content:
   "あなたは、ユーザーの質問や依頼に幅広く答えるアシスタントです。必要に応じて、利用できるツールを使って回答します。\n\n" +
-  "利用できるツールは次の3つです。\n" + 
+  "利用できるツールは次の3つです。\n" +
   "- get_current_datetime: 現在の日付と時刻を返す。\n" +
   "- calculate: 四則演算の数式を計算する。\n" +
   "- get_weather: 会社拠点の天気予報概況を返す。"
@@ -58,9 +58,18 @@ function addMsg(role, text) {
   return div;
 }
 
-// モデル読み込み（device指定なし = WASM/CPU バックエンド）
+// モデル読み込み（WebGPU バックエンド）。WebGPU 非対応環境では pipeline が
+// エラーになり、そのまま実行不可とする（フォールバックは設けない）。
+//
+// このリポジトリの q8 ファイルは onnx/model_q8.onnx という名前。一方 transformers.js は
+// dtype:"q8" を suffix "_quantized" に変換し model_quantized.onnx を取りに行くため 404 になる。
+// そこで dtype は suffix が空になる "fp32" にし、model_file_name で baseName を "model_q8" に
+// 上書きすることで、最終的に onnx/model_q8.onnx（+ .onnx_data）を読み込ませる。
+// （dtype:"fp32" はファイル名の suffix を空にするための指定で、重みの再量子化は行わない。）
 const generator = await pipeline("text-generation", "LiquidAI/LFM2.5-230M-ONNX", {
-  dtype: "fp16",
+  dtype: "fp32",
+  device: "webgpu",
+  model_file_name: "model_q8",
 });
 
 // モデル同梱の公式 chat_template を jinja 0.5.9 でコンパイル
