@@ -43,10 +43,11 @@ const status = document.getElementById("status");
 // （画面表示の履歴と、1ターン内のツール連続使用はそのまま維持する。）
 const SYSTEM_MESSAGE = { role: "system", content:
   "あなたは、ユーザーの質問や依頼に幅広く答えるアシスタントです。必要に応じて、利用できるツールを使って回答します。\n\n" +
-  "利用できるツールは次の3つです。\n" +
+  "利用できるツールは次の4つです。\n" +
   "- get_current_datetime: 現在の日付と時刻を返す。\n" +
   "- calculate: 四則演算の数式を計算する。\n" +
-  "- get_weather: 会社拠点の天気予報概況を返す。"
+  "- get_weather: 会社拠点の天気予報概況を返す。\n" +
+  "- fetch: 指定した URL の内容を取得する。"
 };
 
 function addMsg(role, text) {
@@ -132,6 +133,20 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "fetch",
+      description: "指定した URL の内容を取得して返す。例: 'https://example.com/'",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "取得する URL。例: 'https://example.com/'" },
+        },
+        required: ["url"],
+      },
+    },
+  },
 ];
 
 // ----- ツール実装 -----
@@ -192,6 +207,30 @@ async function getWeather(code) {
   return { area: d.targetArea, reportDatetime: d.reportDatetime, text: d.text };
 }
 
+// 指定 URL を取得する。プロキシは使わず直接 fetch するため、CORS を許可している
+// サイトのみ取得できる（許可していなければエラーを返す）。打ち切りは行わない。
+// HTML の場合は body のみを対象に、script/style/svg を中身ごと除去し、全タグから
+// 属性を全削除する（タグ構造は残す）。HTML 以外は本文をそのまま返す。
+async function fetchUrl(url) {
+  const u = String(url ?? "").trim();
+  if (!u) return { error: "url が指定されていません" };
+  const res = await fetch(u);
+  if (!res.ok) return { error: `取得に失敗しました (HTTP ${res.status})` };
+  const contentType = res.headers.get("content-type") ?? "";
+  const raw = await res.text();
+  if (contentType.includes("text/html")) {
+    const doc = new DOMParser().parseFromString(raw, "text/html");
+    const body = doc.body;
+    if (!body) return { url: u, contentType, body: "" };
+    body.querySelectorAll("script, style, svg").forEach((el) => el.remove());
+    body.querySelectorAll("*").forEach((el) => {
+      for (const name of el.getAttributeNames()) el.removeAttribute(name);
+    });
+    return { url: u, contentType, body: body.innerHTML };
+  }
+  return { url: u, contentType, body: raw };
+}
+
 async function runTool(name, args) {
   const t0 = performance.now();
   console.group(`%c🔧 tool: ${name}`, "color:#0a0");
@@ -201,6 +240,7 @@ async function runTool(name, args) {
     if (name === "get_current_datetime") result = getCurrentDatetime();
     else if (name === "calculate") result = { result: calculate(args.expression) };
     else if (name === "get_weather") result = await getWeather(args.code);
+    else if (name === "fetch") result = await fetchUrl(args.url);
     else result = { error: `未知のツール: ${name}` };
   } catch (e) {
     result = { error: String(e.message || e) };
@@ -319,7 +359,7 @@ async function chat() {
     const out = await generator(prompt, {
       add_special_tokens: false,
       return_full_text: false,
-      max_new_tokens: 512,
+      max_new_tokens: 1024,
       do_sample: true,
       temperature: 0.1,
       top_k: 50,
