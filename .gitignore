@@ -1,3 +1,6 @@
 .*
 !.gitignore
-
+*.gguf
+llamafile
+zipalign
+*.llamafile

@@ -122,7 +122,7 @@ async function chat() {
 
   for (let iter = 0; iter <= MAX_TOOL_ITERS; iter++) {
     status.textContent = iter === 0 ? "生成中…" : `生成中…(${iter + 1}回目)`;
-    console.group(`%c🔁 生成 反復 ${iter + 1}`, "color:#a60");
+    console.group(`生成 反復 ${iter + 1}`);
 
     const prompt = renderPrompt(messages);
     console.log("履歴メッセージ数:", messages.length);
@@ -148,7 +148,7 @@ async function chat() {
 
     const m = gen.match(TOOL_CALL_RE);
     if (m && iter < MAX_TOOL_ITERS) {
-      console.log("%cツール呼び出しを検出", "color:#0a0", "→ raw:", m[1]);
+      console.log("ツール呼び出しを検出 → raw:", m[1]);
       const calls = parseToolCalls(m[1]);
       console.log("パース結果:", calls);
       // 公式テンプレートに合わせ、assistant の tool_calls と tool ロールの結果を履歴へ積む
@@ -161,9 +161,14 @@ async function chat() {
         })),
       });
       for (const c of calls) {
-        status.textContent = `🔧 ${c.name} を実行中…`;
+        status.textContent = `${c.name} を実行中…`;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const t0 = performance.now();
         const result = await runTool(c.name, c.args);
+        console.log(`tool: ${c.name}`);
+        console.log("引数:", c.args);
+        console.log("結果:", result);
+        console.log(`所要: ${(performance.now() - t0).toFixed(1)}ms`);
         messages.push({ role: "tool", content: JSON.stringify(result) });
       }
       status.textContent = "回答を生成中…";
@@ -171,7 +176,7 @@ async function chat() {
       continue;
     }
 
-    console.log("%cツール呼び出しなし → 最終回答", "color:#06c");
+    console.log("ツール呼び出しなし → 最終回答");
     console.groupEnd();
     reply = gen;
     break;

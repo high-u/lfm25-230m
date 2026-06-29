@@ -1,6 +1,8 @@
-// ツールのロジック（DOM・モデル非依存）。index.html と tools.test.html の両方から import する。
+// ツールのロジック（DOM・モデル非依存）。term.js から import する。
+// これは ../tools.js（ブラウザ用）のコピー。唯一の違いは fetchUrl で、Node には
+// DOMParser が無いため HTML 整形を行わず、取得した本文をそのまま返す。
 // ここには「ツールのスキーマ定義 / 各ツールの実装 / ディスパッチ / モデル出力のツール呼び出しパース」
-// だけを置く。画面描画やモデル読み込みは index.html 側に残す。
+// だけを置く。画面描画やモデル読み込みは term.js 側に残す。
 
 // ===== ツール定義（公式テンプレートの tools に渡す JSON スキーマ）=====
 export const TOOLS = [
@@ -124,10 +126,8 @@ export async function getWeather(code) {
   return { area: d.targetArea, reportDatetime: d.reportDatetime, text: d.text };
 }
 
-// 指定 URL を取得する。プロキシは使わず直接 fetch するため、CORS を許可している
-// サイトのみ取得できる（許可していなければエラーを返す）。打ち切りは行わない。
-// HTML の場合は body のみを対象に、script/style/svg を中身ごと除去し、全タグから
-// 属性を全削除する（タグ構造は残す）。HTML 以外は本文をそのまま返す。
+// 指定 URL を取得する。プロキシは使わず直接 fetch する。Node には DOMParser が無いため、
+// HTML 整形は行わず、取得した本文をそのまま返す（ブラウザ版の ../tools.js とはここだけ異なる）。
 export async function fetchUrl(url) {
   const u = String(url ?? "").trim();
   if (!u) return { error: "url が指定されていません" };
@@ -135,41 +135,25 @@ export async function fetchUrl(url) {
   if (!res.ok) return { error: `取得に失敗しました (HTTP ${res.status})` };
   const contentType = res.headers.get("content-type") ?? "";
   const raw = await res.text();
-  if (contentType.includes("text/html")) {
-    const doc = new DOMParser().parseFromString(raw, "text/html");
-    const body = doc.body;
-    if (!body) return { url: u, contentType, body: "" };
-    body.querySelectorAll("script, style, svg").forEach((el) => el.remove());
-    body.querySelectorAll("*").forEach((el) => {
-      for (const name of el.getAttributeNames()) el.removeAttribute(name);
-    });
-    return { url: u, contentType, body: body.innerHTML };
-  }
   return { url: u, contentType, body: raw };
 }
 
+// ツールを実行して結果（値）だけを返す。ログ出力は呼び出し側の責務。
 export async function runTool(name, args) {
-  const t0 = performance.now();
-  console.group(`%c🔧 tool: ${name}`, "color:#0a0");
-  console.log("引数:", args);
-  let result;
   try {
-    if (name === "get_current_datetime") result = getCurrentDatetime();
-    else if (name === "calculate") result = { result: calculate(args.expression) };
-    else if (name === "get_weather") result = await getWeather(args.code);
-    else if (name === "fetch") result = await fetchUrl(args.url);
-    else result = { error: `未知のツール: ${name}` };
+    if (name === "get_current_datetime") return getCurrentDatetime();
+    if (name === "calculate") return { result: calculate(args.expression) };
+    if (name === "get_weather") return await getWeather(args.code);
+    if (name === "fetch") return await fetchUrl(args.url);
+    return { error: `未知のツール: ${name}` };
   } catch (e) {
-    result = { error: String(e.message || e) };
+    return { error: String(e.message || e) };
   }
-  console.log("結果:", result);
-  console.log(`所要: ${(performance.now() - t0).toFixed(1)}ms`);
-  console.groupEnd();
-  return result;
 }
 
 // <|tool_call_start|>[ name(arg='v', n=1), ... ]<|tool_call_end|> の中身をパースする。
 // 引数は Pythonic（'文字列' / 数値 / True/False/None）。
+// （llamafile --jinja は構造化 tool_calls を返すため term.js では未使用。互換のため残置。）
 export function parseToolCalls(src) {
   const s = src;
   const n = s.length;
