@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LFM2.5-230M Term (wllama / CPU)</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { background: #000000; display: flex; flex-direction: column; }
+  /* ツール選択バー：チェックしたツールだけをモデルに渡す（＝プロンプトを短く保つ）。 */
+  #toolbar {
+    flex: 0 0 auto;
+    display: flex; align-items: center; gap: 1rem;
+    padding: .5rem 1rem;
+    color: #ffffff;
+    background: #222222;
+    font-family: ui-monospace, monospace; font-size: 13px;
+  }
+  #toolbar label { display: inline-flex; align-items: center; gap: .3rem; cursor: pointer; user-select: none; }
+  #term {
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    width: 100%; min-height: 0;
+    border: 0; outline: 0; resize: none;
+    padding: 1rem;
+    background: #000000; color: #ffffff;
+    font-family: ui-monospace, monospace;
+    font-size: 16px; line-height: 1.5;
+    white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <span>tools:</span>
+  <label><input type="checkbox" data-tool="get_current_datetime">datetime</label>
+  <label><input type="checkbox" data-tool="calculate">calculator</label>
+  <label><input type="checkbox" data-tool="get_weather">weather</label>
+  <label><input type="checkbox" data-tool="fetch">fetch</label>
+</div>
+<textarea id="term" spellcheck="false" autocomplete="off" disabled></textarea>
+
+<script type="module">
+// wllama: llama.cpp を WebAssembly 化したブラウザ推論ライブラリ。CPU のみで動く（GPU 不要）。
+// GGUF をそのまま読み込むため、このリポジトリの LFM2.5-230M-Q8_0.gguf を直接使える。
+import { Wllama } from "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.5.1/esm/index.js";
+// ツールのスキーマ定義（TOOLS）と実装ディスパッチ（runTool）は tools.js に分離。
+// index.html / term.js と同じものを共有する。
+import { TOOLS, runTool } from "./tools.js";
+
+const WASM_CONFIG_PATHS = {
+  default: "https://cdn.jsdelivr.net/npm/@wllama/wllama@3.5.1/esm/wasm/wllama.wasm",
+};
+const MODEL_URL = "../LFM2.5-230M-Q8_0.gguf";
+const PROMPT = "\n> ";
+
+// index.html と同じ方針：会話はステートレス。毎ターン [system, user] から作り直し、
+// 過去のやり取りはモデルに渡さない（小さいモデルが前ターンに引きずられるのを避ける）。
+//
+// ツールはツールバーで選択されたものだけをモデルに渡す。CPU/wasm では PP（プロンプト処理）が
+// 支配的なので、未使用ツールのスキーマを渡さないことがそのまま速度に効く。
+const BASE_SYSTEM = "あなたは、ユーザーの質問や依頼に幅広く答えるアシスタントです。";
+
+// チェック中のツールだけを TOOLS から絞り込む。data-tool 属性 = 関数名。
+function selectedTools() {
+  const names = new Set(
+    [...document.querySelectorAll("#toolbar input:checked")].map((el) => el.dataset.tool)
+  );
+  return TOOLS.filter((t) => names.has(t.function.name));
+}
+
+// 選択中ツールに応じた system メッセージ。未選択なら素のチャット用（トークン最小）。
+function buildSystemMessage(tools) {
+  if (!tools.length) return { role: "system", content: BASE_SYSTEM };
+  const list = tools
+    .map((t) => `- ${t.function.name}: ${t.function.description.split("\n")[0]}`)
+    .join("\n");
+  return {
+    role: "system",
+    content:
+      BASE_SYSTEM + "必要に応じて、利用できるツールを使って回答します。\n\n" +
+      "利用できるツールは次のとおりです。\n" + list,
+  };
+}
+
+// 1ターン内でツールを連続使用する上限（index.html と同じ）。
+const MAX_TOOL_ITERS = 5;
+
+// ツールコールを端末に 1 行で表示するための整形。term.js の Pythonic 表記に寄せ、
+// 文字列は 'シングルクォート'、数値・真偽はそのまま。例: get_weather(code='130000')
+function formatCall(name, args) {
+  const inner = Object.entries(args ?? {})
+    .map(([k, v]) => `${k}=${typeof v === "string" ? `'${v}'` : v}`)
+    .join(", ");
+  return `${name}(${inner})`;
+}
+
+const term = document.getElementById("term");
+let busy = true;
+
+// 端末末尾へ追記してスクロール・カーソルを最後尾に置く。
+function write(text) {
+  term.value += text;
+  term.scrollTop = term.scrollHeight;
+  term.selectionStart = term.selectionEnd = term.value.length;
+}
+
+const wllama = new Wllama(WASM_CONFIG_PATHS);
+
+try {
+  await wllama.loadModelFromUrl(MODEL_URL, {
+    n_ctx: 2048,
+    progressCallback: ({ loaded, total }) => {
+      const mb = (n) => (n / 1024 / 1024).toFixed(0);
+      term.value = total
+        ? `[モデルをダウンロード中… ${mb(loaded)} / ${mb(total)} MB]`
+        : `[モデルを読み込み中… ${mb(loaded)} MB]`;
+    },
+  });
+} catch (e) {
+  console.error(e);
+  term.value = "[モデルの読み込みに失敗しました: " + (e?.message ?? e) + "]";
+  throw e;
+}
+
+const mt = wllama.isMultithread() ? "マルチスレッド" : "シングルスレッド";
+term.value = `[準備完了（${mt}）] Enter で送信`;
+term.disabled = false;
+busy = false;
+write(PROMPT);
+term.focus();
+
+async function send() {
+  // 最後の "> " からテキスト末尾までを今回の入力として切り出す。
+  const i = term.value.lastIndexOf(PROMPT);
+  const text = term.value.slice(i + PROMPT.length).trim();
+  if (!text) return;
+
+  busy = true;
+  const t0 = performance.now();
+  write("\n");
+
+  // 送信時点でチェックされているツールだけを渡す（未選択＝素のチャットで最速）。
+  const tools = selectedTools();
+
+  // ステートレス：system + 今回の user のみ。GGUF 内蔵の chat_template が適用される。
+  // 以降のツール呼び出し結果は、このターン内の messages にのみ積まれる。
+  const messages = [buildSystemMessage(tools), { role: "user", content: text }];
+
+  try {
+    // ツール連続使用に備えて反復する。各反復は stream:true で回し、届いた
+    // content はそのまま端末へ流す（ツール判定の回は content が空なので何も出ない）。
+    // ストリーム中の delta.tool_calls（OAI 互換の増分）を index ごとに連結して復元し、
+    // 反復後に tool_calls があればツールを実行、無ければそれが最終回答（もう流し終えている）。
+    for (let iter = 0; iter <= MAX_TOOL_ITERS; iter++) {
+      const stream = await wllama.createChatCompletion({
+        messages,
+        // ツール未選択のターンは tools を渡さない（スキーマぶんのトークンを載せない）。
+        ...(tools.length ? { tools } : {}),
+        max_tokens: 1024,
+        temperature: 0.1,
+        top_k: 50,
+        stream: true,
+        // 各生成の内訳（PP=prompt_ms / TG=predicted_ms）をログに出して原因を切り分ける。
+        timings_per_token: true,
+      });
+
+      const toolCalls = []; // index => { id, name, arguments(JSON文字列) }
+      let timings = null;
+      for await (const chunk of stream) {
+        if (chunk.timings) timings = chunk.timings;
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+        const delta = choice.delta ?? {};
+        if (delta.content) write(delta.content);
+        for (const tc of delta.tool_calls ?? []) {
+          const slot = (toolCalls[tc.index ?? 0] ??= { id: "", name: "", arguments: "" });
+          if (tc.id) slot.id = tc.id;
+          if (tc.function?.name) slot.name = tc.function.name;
+          if (tc.function?.arguments) slot.arguments += tc.function.arguments;
+        }
+      }
+
+      if (timings) {
+        const pp = timings.prompt_ms ?? 0, tg = timings.predicted_ms ?? 0;
+        console.log(
+          `[timings] iter ${iter} / PP ${timings.prompt_n}tok ${pp.toFixed(0)}ms ` +
+          `(${timings.prompt_per_second?.toFixed(1)} tok/s) / ` +
+          `TG ${timings.predicted_n}tok ${tg.toFixed(0)}ms (${timings.predicted_per_second?.toFixed(1)} tok/s)`
+        );
+      }
+
+      const calls = toolCalls.filter(Boolean);
+      if (!calls.length || iter === MAX_TOOL_ITERS) break; // ツール無し → 最終回答済み
+
+      // 公式テンプレートに合わせ、assistant の tool_calls と tool ロールの結果を履歴へ積む。
+      messages.push({
+        role: "assistant",
+        content: "",
+        tool_calls: calls.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: { name: c.name, arguments: c.arguments },
+        })),
+      });
+      for (const c of calls) {
+        let args;
+        try { args = JSON.parse(c.arguments || "{}"); } catch { args = {}; }
+        write(`[${formatCall(c.name, args)}]\n`);
+        const ct0 = performance.now();
+        const result = await runTool(c.name, args);
+        console.log(`tool: ${c.name}`, "引数:", args, "結果:", result,
+          `所要: ${(performance.now() - ct0).toFixed(1)}ms`);
+        messages.push({ role: "tool", tool_call_id: c.id, content: JSON.stringify(result) });
+      }
+    }
+  } catch (e) {
+    console.error(e);
+    write("\n[エラー: " + (e?.message ?? e) + "]");
+  }
+
+  const sec = ((performance.now() - t0) / 1000).toFixed(1);
+  write(`\n[${sec}s]`);
+  write(PROMPT);
+  busy = false;
+  term.focus();
+}
+
+// Enter で送信（改行は入れない）。IME 変換確定の Enter は送信しない。
+term.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    if (!busy) send();
+  }
+});
+</script>
+</body>
+</html>
